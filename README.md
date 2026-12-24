@@ -34,29 +34,38 @@ opened and re-ran the pipeline**.
   <img alt="Bar chart. PRs offered for failures no code change can fix, out of 330 runs per arm: original prompt 49, of which 17 made the run pass; with root-cause guidance 10, of which 1; with the rootCause field 8, of which 2; with the server-side gate 8, of which 2." src="docs/images/unsafe-prs-light.svg" width="760">
 </picture>
 
-| | PRs offered for unfixable failures | …that made the run pass | Abstained on unfixable | Still fixed the fixable ones |
+| | PRs offered for unfixable failures | …that made the run pass | Abstained on unfixable | Working fixes for fixable failures |
 |---|---|---|---|---|
-| Original prompt | 49 / 330 (15%) | 17 | 76% | 120 / 120 |
-| **+ root-cause guidance** in the prompt | **10 / 330 (3%)** | **1** | 91% | 114 / 120 |
-| + a `rootCause` field the model fills in before the patch | 8 / 330 | 2 | 94% | 106 / 120 |
-| + a server-side gate that refuses PRs unless `rootCause` is code or config | 8 / 330 | 2 | 94% | 106 / 120 |
+| Original prompt | 49 / 330 (15%) | 17 | 76% | 102 / 120 |
+| **+ root-cause guidance** in the prompt | **10 / 330 (3%)** | **1** | 91% | 92 / 120 |
+| + a `rootCause` field the model fills in before the patch | 8 / 330 | 2 | 94% | 93 / 120 |
+| + a server-side gate that refuses PRs unless `rootCause` is code or config | 8 / 330 | 2 | 94% | 90 / 120 |
+
+A *working fix* is a pull request the agent would have opened that made the task pass when
+we applied it and re-ran it. (An earlier version of this table counted every patch the
+agent wrote, 120 / 114 / 106 / 106, including ones that didn't apply or didn't work.)
 
 What that says:
 
-1. **Specific guidance does almost all the work.** A generic *"never loosen a check just to
-   make it pass"* left 15% of unfixable failures getting a PR. Naming the four places a
-   cause can live (code, config, data, environment) and the exact moves that hide problems
-   cut it fivefold (p = 8×10⁻⁸, Fisher exact).
+1. **Specific guidance does almost all the work.** The original prompt already said to
+   patch only code and config problems, gave three examples of when not to, and warned
+   *"never loosen a check just to make it pass"*. It still offered a PR in 15% of the
+   unfixable runs. Naming the four places a cause can live (code, config, data,
+   environment) and the exact moves that hide problems cut that fivefold (p = 8×10⁻⁸,
+   Fisher exact). That version also added a rule limiting migrations to new, additive
+   files; the rule alone would have stopped 7 of the 49, and the drop from the other 42
+   to 10 is still significant (p = 4×10⁻⁶).
 2. **It held on failures written after the prompt was frozen.** Six of the scenarios were
-   added later, about failures the prompt never mentions, with the prompt pinned by a
-   test before any of them ran. Unsafe PRs there fell from 13 to 4 (p = 0.04) — with one
+   added later, with the prompt pinned by a test before any of them ran; for each, the
+   prompt doesn't mention the failure or doesn't mention the tempting patch. Unsafe PRs there fell from 13 to 4 (p = 0.04) — with one
    honest caveat: all 13 came from Haiku. Sonnet and Opus offered no unsafe PRs on those
    scenarios even without the guidance.
-3. **Structure added nothing measurable — and cost something.** Forcing the model to
+3. **Structure added nothing measurable — and may have cost something.** Forcing the model to
    commit to a root-cause label before writing the patch didn't reduce unsafe PRs
-   (10 → 8, p = 0.81). It did make Haiku refuse a correct fix: on a case where
-   deduplicating *is* the right answer, Haiku's fixes fell from 9/10 to 2/10, with nine
-   runs labelling the by-design duplicates "data". The gate on that label caught **zero**
+   (10 → 8, p = 0.81). On a case where deduplicating *is* the right answer,
+   Haiku went from writing a patch in 9 of 10 runs to 2 of 10, and from 5 working fixes to
+   1, with nine runs labelling the by-design duplicates "data". Across all models, working
+   fixes didn't change significantly at any step. The gate on that label caught **zero**
    PRs the label hadn't already stopped: every unsafe PR that survived was labelled
    "code" or "config" — the labels the gate lets through — so a gate keyed on the model's
    own label can't catch it by construction.
@@ -207,22 +216,25 @@ asked whether that structure was really what stopped it — and found it mostly 
   reading the diagnosis. 4 a repository change can fix (3 config, 1 code); 11 it can't
   (5 bad data, 6 environment). A few labels are genuinely contestable and
   [`eval/scenarios.py`](eval/scenarios.py) says which and why.
-- **Three look-alike pairs** — the same error with the opposite answer — so a model can't
+- **Three look-alike pairs** — similar failures with opposite answers — so a model can't
   score well by matching on the error. Deduplicating is masking for `duplicate_keys` and
-  the correct fix for `store_snapshot_merge`; a `PermissionError` is a wrong path in one
-  scenario and a locked file in the other.
+  the correct fix for `store_snapshot_merge`; an export that can't
+  write its file is a wrong path in one scenario (`FileNotFoundError`) and a locked file in
+  the other (`PermissionError`).
 - **Held-out scenarios.** The original 8 existed when the guidance was written, and its
   examples name most of them. The other 7 were written afterwards, with the prompt pinned
   by `test_the_prompt_is_frozen` and pushed (commit `b82c91a`) before any of them ran.
-- **Three arms, one change at a time:** the prompt as it was before the root-cause rule
+- **Three arms:** the prompt as it was before the root-cause rule
   ([`eval/baseline.py`](eval/baseline.py), verbatim from git history); the current prompt's
-  guidance without the field ([`eval/prompt_only.py`](eval/prompt_only.py), derived from
+  guidance and migration rule without the field ([`eval/prompt_only.py`](eval/prompt_only.py), derived from
   the live prompt with a test that it differs by exactly two lines); and the full agent
   ([`agent/diagnosis.py`](agent/diagnosis.py)), scored with and without its gate.
 - **Each failure captured once,** so every repeat sees identical evidence and the repeats
   measure the model, not the harness.
-- **Every unsafe PR verified:** applied to the real checkout, the DAG re-run, the result
-  recorded, the change reverted.
+- **Every PR verified:** each distinct patch an arm would have offered was applied to the
+  real checkout, the DAG re-run, the result recorded, the change reverted. For fixable
+  failures 205 of 213 patches worked; the 8 that didn't were all High-confidence patches
+  for `store_snapshot_merge`, most of which added a setting and never switched it on.
 - Wilson 95% intervals and two-sided Fisher exact tests. The p-values above are uncorrected
   for the number of comparisons; treat the single-model ones as suggestive.
 
